@@ -94,8 +94,21 @@ jobs:
           git commit -m "chore(release): ${VERSION}"
           git tag -a "v${VERSION}" -m "Release ${VERSION}"
 
-          git push origin "HEAD:${GITHUB_REF_NAME}"
-          git push origin "v${VERSION}"
+          # Push the bump commit and the tag in ONE atomic push: either both land
+          # or neither does, so a failed run never leaves a released version on
+          # the branch without its tag. GitHub sometimes rejects a push with a
+          # bare "(failed)" and no reason (a transient server error), so retry a
+          # few times before giving up. Re-running the workflow after a total
+          # failure is safe: nothing was pushed.
+          for attempt in 1 2 3; do
+            if git push --atomic origin "HEAD:${GITHUB_REF_NAME}" "v${VERSION}"; then
+              exit 0
+            fi
+            echo "::warning::Push attempt ${attempt} failed, retrying in $((attempt * 10))s"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Could not push the release commit and the v${VERSION} tag"
+          exit 1
 
   # Build and publish the image for the version we just tagged.
   build:
