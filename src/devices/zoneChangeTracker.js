@@ -19,6 +19,14 @@ const DHW_FIELDS = ['dhwZoneMode', 'comfortSetPoint', 'targetSetpoint'];
 // Appliance fields worth logging when they change.
 const APPLIANCE_FIELDS = ['operatingMode', 'applianceOnline', 'errorStatus'];
 
+// A change of one of these climate zone fields also logs the whole zone and
+// appliance payload: the tracked fields say WHAT changed, the other fields
+// (override end, holiday data...) may say WHY.
+const DETAIL_TRIGGERS = ['zoneMode', 'setPoint'];
+
+// Nested lists already covered by their own lines.
+const APPLIANCE_CHILDREN = ['climateZones', 'hotWaterZones', 'solarThermals'];
+
 function pick(source, fields) {
   const snapshot = {};
   for (const field of fields) {
@@ -35,12 +43,17 @@ function format(snapshot) {
     .join(' ');
 }
 
-function diff(previous, current) {
+function changedKeys(previous, current) {
   const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
-  return [...keys]
-    .filter((key) => previous[key] !== current[key])
-    .map((key) => `${key}: ${previous[key]} -> ${current[key]}`)
-    .join(', ');
+  return [...keys].filter((key) => previous[key] !== current[key]);
+}
+
+function withoutChildren(appliance) {
+  const rest = { ...appliance };
+  for (const key of APPLIANCE_CHILDREN) {
+    delete rest[key];
+  }
+  return rest;
 }
 
 export class ZoneChangeTracker {
@@ -72,13 +85,20 @@ export class ZoneChangeTracker {
         ),
       );
       for (const zone of appliance.climateZones || []) {
-        lines.push(
-          ...this.#track(
-            `climate:${zone.climateZoneId}`,
-            `Climate zone "${zone.name ?? zone.climateZoneId}"`,
-            pick(zone, ZONE_FIELDS),
-          ),
+        const label = `Climate zone "${zone.name ?? zone.climateZoneId}"`;
+        const { lines: zoneLines, changed } = this.#compare(
+          `climate:${zone.climateZoneId}`,
+          label,
+          pick(zone, ZONE_FIELDS),
         );
+        lines.push(...zoneLines);
+        if (!changed || changed.some((key) => DETAIL_TRIGGERS.includes(key))) {
+          lines.push(
+            `${label} details: zone=${JSON.stringify(zone)} appliance=${JSON.stringify(
+              withoutChildren(appliance),
+            )}`,
+          );
+        }
       }
       for (const zone of appliance.hotWaterZones || []) {
         lines.push(
@@ -94,12 +114,23 @@ export class ZoneChangeTracker {
   }
 
   #track(key, label, snapshot) {
+    return this.#compare(key, label, snapshot).lines;
+  }
+
+  /**
+   * @returns {{lines: string[], changed: string[]|null}} `changed` is null on
+   *   the first observation, the list of changed fields otherwise
+   */
+  #compare(key, label, snapshot) {
     const previous = this._seen.get(key);
     this._seen.set(key, snapshot);
     if (!previous) {
-      return [`${label} state: ${format(snapshot)}`];
+      return { lines: [`${label} state: ${format(snapshot)}`], changed: null };
     }
-    const changes = diff(previous, snapshot);
-    return changes ? [`${label} changed: ${changes}`] : [];
+    const changed = changedKeys(previous, snapshot);
+    const description = changed
+      .map((field) => `${field}: ${previous[field]} -> ${snapshot[field]}`)
+      .join(', ');
+    return { lines: changed.length ? [`${label} changed: ${description}`] : [], changed };
   }
 }
